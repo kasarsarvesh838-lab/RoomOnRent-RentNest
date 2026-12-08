@@ -11,6 +11,7 @@ from typing import List, Dict, Any
 import re
 from functools import wraps 
 from dotenv import load_dotenv
+from postgres_db import connect_postgres, init_postgres_db
 
 # --- GEMINI IMPORTS ---
 from google import genai
@@ -18,6 +19,31 @@ from google.genai.errors import APIError
 
 load_dotenv("GEMINI_API_KEY.env")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+if not os.getenv("DATABASE_URL"):
+    database_url = (
+        os.getenv("DATABASE_URL_UNPOOLED")
+        or os.getenv("DATABASE_POSTGRES_URL_NON_POOLING")
+    )
+    if database_url:
+        os.environ["DATABASE_URL"] = database_url
+
+if os.getenv("VERCEL"):
+    required_environment = (
+        "DATABASE_URL",
+        "FLASK_SECRET_KEY",
+        "BLOB_STORE_ID",
+        "ADMIN_USERNAME",
+        "ADMIN_PASSWORD",
+    )
+    missing_environment = [
+        name for name in required_environment if not os.getenv(name)
+    ]
+    if missing_environment:
+        raise RuntimeError(
+            "Missing required Vercel environment variables: "
+            + ", ".join(missing_environment)
+        )
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY") or os.urandom(32)
@@ -29,8 +55,11 @@ app.secret_key = os.getenv("FLASK_SECRET_KEY") or os.urandom(32)
 # Config
 app.config['UPLOAD_FOLDER'] = os.path.join("static", "uploads")
 app.config['ALLOWED_EXTENSIONS'] = {'png', 'jpg', 'jpeg', 'webp'}
-app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024 
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+app.config['MAX_CONTENT_LENGTH'] = (
+    4 * 1024 * 1024 if os.getenv("VERCEL") else 16 * 1024 * 1024
+)
+if not os.getenv("VERCEL"):
+    os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 # --- GEMINI CLIENT INITIALIZATION (Bypassed but kept for code structure) ---
 GEMINI_CLIENT = None 
@@ -52,9 +81,38 @@ def allowed_file(filename: str) -> bool:
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
 
 def get_db():
+    if os.getenv("DATABASE_URL"):
+        return connect_postgres()
+
     con = sqlite3.connect("app.db")
     con.row_factory = sqlite3.Row
     return con
+
+
+def save_uploaded_image(file, filename):
+    if os.getenv("VERCEL"):
+        from vercel.blob.sync import put_blob
+
+        uploaded = put_blob(
+            f"room-images/{filename}",
+            file.read(),
+            access="public",
+            content_type=file.mimetype or "application/octet-stream",
+        )
+        return uploaded.url
+
+    file.save(os.path.join(app.config["UPLOAD_FOLDER"], filename))
+    return filename
+
+
+@app.template_global()
+def image_url(filename):
+    if filename and filename.startswith(("https://", "http://")):
+        return filename
+    return url_for(
+        "static",
+        filename="uploads/" + (filename or "default.jpg"),
+    )
 
 # ------------------ New Decorator for Admin Access ------------------
 def admin_required(f):
@@ -309,21 +367,21 @@ def add_room():
     with get_db() as con:
         cursor = con.execute("""
             INSERT INTO rooms (title, description, rent, address, owner_id, image_filename, amenities) 
-            VALUES (?, ?, ?, ?, ?, NULL, ?)
+            VALUES (?, ?, ?, ?, ?, NULL, ?) RETURNING id
         """, (title, description, rent, address, user_id, amenities)) 
         
-        room_id = cursor.lastrowid
+        room_id = cursor.fetchone()[0]
         
         for i, file in enumerate(valid_files):
             original_filename = secure_filename(file.filename)
             new_filename = str(uuid.uuid4()) + "_" + original_filename
-            file.save(os.path.join(app.config["UPLOAD_FOLDER"], new_filename))
+            stored_filename = save_uploaded_image(file, new_filename)
             
             if i == 0:
-                first_filename = new_filename
+                first_filename = stored_filename
                 con.execute("UPDATE rooms SET image_filename = ? WHERE id = ?", (first_filename, room_id))
 
-            con.execute("INSERT INTO images (filename, room_id, approved) VALUES (?, ?, 1)", (new_filename, room_id))
+            con.execute("INSERT INTO images (filename, room_id, approved) VALUES (?, ?, 1)", (stored_filename, room_id))
             
         con.commit()
 
@@ -551,8 +609,11 @@ def room_details(room_id):
     return render_template("room_details.html", room=room, images=images)
 
 def send_email(to_email, subject, message):
-    sender_email = "techtimegs@gmail.com"
-    sender_password = "owsdwdkzvfyhpdib" 
+    sender_email = os.getenv("SMTP_EMAIL")
+    sender_password = os.getenv("SMTP_PASSWORD")
+    if not sender_email or not sender_password:
+        print("Email notification skipped: SMTP_EMAIL or SMTP_PASSWORD is not configured.")
+        return False
 
     try:
         msg = MIMEText(message, 'html')
@@ -663,11 +724,11 @@ def upload():
 
     fname = secure_filename(file.filename)
     new_filename = str(uuid.uuid4()) + "_" + fname
-    file.save(os.path.join(app.config['UPLOAD_FOLDER'], new_filename))
+    stored_filename = save_uploaded_image(file, new_filename)
 
     with get_db() as con:
         con.execute("INSERT INTO images(filename,caption,room_id,approved) VALUES(?,?,?,1)",
-                    (new_filename,caption,room_id))
+                    (stored_filename,caption,room_id))
     flash("Image uploaded")
     return redirect(url_for('owner'))
 
@@ -681,13 +742,17 @@ def generate_owner_code():
     try:
         new_token = str(uuid.uuid4().hex)[:10].upper()
         # Token valid for 48 hours
-        expiry_date = (datetime.datetime.now() + datetime.timedelta(hours=48)).strftime('%Y-%m-%d %H:%M:%S')
+        expiry_date = datetime.datetime.now() + datetime.timedelta(hours=48)
 
         with get_db() as con:
             con.execute("INSERT INTO owner_tokens (token, expiry) VALUES (?, ?)", (new_token, expiry_date))
             con.commit()
             
-        flash(f'✅ NEW OWNER CODE: {new_token}. Valid until {expiry_date}.', 'success')
+        flash(
+            f'✅ NEW OWNER CODE: {new_token}. Valid until '
+            f'{expiry_date.strftime("%Y-%m-%d %H:%M:%S")}.',
+            'success',
+        )
     except Exception as e:
         flash(f'❌ Error generating code: {e}', 'error')
         
@@ -752,7 +817,7 @@ def admin_dashboard():
             FROM rooms r
             JOIN users u ON r.owner_id = u.id
             LEFT JOIN images i ON r.image_filename = i.filename 
-            GROUP BY r.id 
+            GROUP BY r.id, r.title, r.rent, u.username, r.image_filename, i.approved
             ORDER BY r.id DESC
         """).fetchall()
 
@@ -809,6 +874,9 @@ def view_users():
 
 
 # ------------------ Run App ------------------
+if os.getenv("DATABASE_URL"):
+    init_postgres_db()
+
 if __name__ == '__main__':
     # 🛑 CRITICAL STEP: The fixed init_db will delete and re-create the admin user 
     # to fix the login hash corruption issue.

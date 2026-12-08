@@ -404,7 +404,7 @@
                             <div class="carousel-inner">
                                 {% for img in images %}
                                     <div class="carousel-item {% if loop.first %}active{% endif %}">
-                                        <img src="{{ url_for('static', filename='uploads/' ~ img['filename']) }}" class="d-block w-100" alt="Room Photo {{ loop.index }}">
+                                        <img src="{{ image_url(img['filename']) }}" class="d-block w-100" alt="Room Photo {{ loop.index }}">
                                     </div>
                                 {% endfor %}
                             </div>

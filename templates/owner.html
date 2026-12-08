@@ -524,9 +524,9 @@
                             <tr>
                                 <td>
                                     {% if room[5] %}
-                                        <img class="room-thumb" src="{{ url_for('static', filename='uploads/' ~ room[5]) }}" alt="{{ room[1] }}">
+                                        <img class="room-thumb" src="{{ image_url(room[5]) }}" alt="{{ room[1] }}">
                                     {% else %}
-                                        <img class="room-thumb" src="{{ url_for('static', filename='uploads/default.jpg') }}" alt="Default">
+                                        <img class="room-thumb" src="{{ image_url('default.jpg') }}" alt="Default">
                                     {% endif %}
                                 </td>
                                 <td><strong>{{ room[1] }}</strong></td>

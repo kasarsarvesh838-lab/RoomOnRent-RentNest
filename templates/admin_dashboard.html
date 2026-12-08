@@ -73,7 +73,7 @@
               <tr>
                 <td>
                   {% if room['filename'] %}
-                    <img src="{{ url_for('static', filename='uploads/' ~ room['filename']) }}" alt="Room">
+                    <img src="{{ image_url(room['filename']) }}" alt="Room">
                   {% else %}
                     <i class="fas fa-image fa-2x text-muted"></i>
                   {% endif %}

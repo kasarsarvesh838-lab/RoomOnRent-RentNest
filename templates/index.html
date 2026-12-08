@@ -844,7 +844,7 @@
             {% if rooms and rooms|length > 0 %}
                 {% for room in rooms %}
                     <a href="{{ url_for('room_details', room_id=room['id']) }}" class="room-card {% if room['availability'] != 'Available' %}disabled{% endif %}" style="text-decoration: none; color: inherit;">
-                        <img src="{{ url_for('static', filename='uploads/' ~ (room['image_filename'] if room['image_filename'] else 'default.jpg')) }}" alt="Room Image">
+                        <img src="{{ image_url(room['image_filename']) }}" alt="Room Image">
                         
                         <div class="availability {% if room['availability']=='Available' %}available{% else %}not-available{% endif %}">
                             {{ room['availability'] }}
